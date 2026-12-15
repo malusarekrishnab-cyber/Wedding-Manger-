@@ -1,0 +1,6 @@
+{
+  "name": "Wedding Manager",
+  "description": "Production-oriented Wedding Invitation Management Platform with Indian mobile number normalization, Excel/CSV/VCF contact import, Invitation Studio, WhatsApp Business Platform Cloud API integration, persistent campaign queue, webhooks, and Excel reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

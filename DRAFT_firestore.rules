@@ -1,0 +1,618 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'malusarekrishnab@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(data) {
+      return data.ownerUid == request.auth.uid;
+    }
+
+    function isValidNormalizedPhone(phone) {
+      return phone is string && phone.size() == 13 && phone.matches('^\\+91[6-9][0-9]{9}$');
+    }
+
+    function isValidWhatsappRecipient(num) {
+      return num is string && num.size() == 12 && num.matches('^91[6-9][0-9]{9}$');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && data.role == 'admin'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContact(data) {
+      return data.keys().hasAll([
+          'id', 'originalPhone', 'normalizedPhone', 'whatsappRecipient',
+          'countryCode', 'importSource', 'consentStatus', 'status',
+          'duplicateCount', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'originalPhone', 'normalizedPhone', 'whatsappRecipient',
+          'countryCode', 'importSource', 'importJobId', 'importDate',
+          'alternateNames', 'notes', 'consentStatus', 'status',
+          'duplicateCount', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidWhatsappRecipient(data.whatsappRecipient)
+        && data.id == data.whatsappRecipient
+        && isValidNormalizedPhone(data.normalizedPhone)
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && data.originalPhone is string && data.originalPhone.size() >= 1 && data.originalPhone.size() <= 60
+        && data.countryCode is string && data.countryCode == '+91'
+        && data.importSource is string && data.importSource.size() >= 1 && data.importSource.size() <= 120
+        && (!('importJobId' in data) || (data.importJobId is string && data.importJobId.size() <= 128))
+        && (!('importDate' in data) || (data.importDate is string && data.importDate.size() <= 64))
+        && (!('alternateNames' in data) || (
+          data.alternateNames is list
+          && data.alternateNames.size() <= 20
+          && (data.alternateNames.size() == 0 || data.alternateNames[0] is string)
+        ))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.consentStatus in ['opted_in', 'opted_out', 'pending']
+        && data.status in ['eligible', 'sent_accepted', 'delivered', 'read', 'failed', 'pending', 'invalid', 'unknown', 'manual_review', 'manually_sent']
+        && data.duplicateCount is int && data.duplicateCount >= 0 && data.duplicateCount <= 100000
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportJob(data) {
+      return data.keys().hasAll([
+          'id', 'fileName', 'fileType', 'status', 'totalRows', 'validRows',
+          'uniqueContacts', 'duplicateRows', 'invalidRows', 'manualReviewRows',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fileName', 'fileType', 'status', 'totalRows', 'validRows',
+          'uniqueContacts', 'duplicateRows', 'invalidRows', 'manualReviewRows',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.fileType in ['xlsx', 'xls', 'csv', 'vcf']
+        && data.status in ['preview', 'processing', 'completed', 'failed']
+        && data.totalRows is int && data.totalRows >= 0
+        && data.validRows is int && data.validRows >= 0
+        && data.uniqueContacts is int && data.uniqueContacts >= 0
+        && data.duplicateRows is int && data.duplicateRows >= 0
+        && data.invalidRows is int && data.invalidRows >= 0
+        && data.manualReviewRows is int && data.manualReviewRows >= 0
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportRow(data) {
+      return data.keys().hasAll([
+          'id', 'importJobId', 'rowIndex', 'rawPhone', 'classification',
+          'reason', 'merged', 'ownerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'importJobId', 'rowIndex', 'rawName', 'rawPhone',
+          'normalizedPhone', 'whatsappRecipient', 'classification',
+          'reason', 'matchedContactId', 'merged', 'fileName', 'ownerUid', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.importJobId)
+        && data.rowIndex is int && data.rowIndex >= 0
+        && (!('rawName' in data) || (data.rawName is string && data.rawName.size() <= 120))
+        && data.rawPhone is string && data.rawPhone.size() <= 80
+        && (!('normalizedPhone' in data) || (data.normalizedPhone is string && data.normalizedPhone.size() <= 20))
+        && (!('whatsappRecipient' in data) || (data.whatsappRecipient is string && data.whatsappRecipient.size() <= 20))
+        && data.classification in ['unique', 'duplicate', 'invalid', 'manual_review']
+        && data.reason is string && data.reason.size() <= 240
+        && (!('matchedContactId' in data) || (data.matchedContactId is string && data.matchedContactId.size() <= 128))
+        && data.merged is bool
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'status', 'sendRatePerMinute', 'totalTargeted',
+          'sentAcceptedCount', 'deliveredCount', 'readCount', 'failedCount',
+          'pendingCount', 'unknownCount', 'manuallySentCount', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'status', 'pauseReason', 'senderId',
+          'templateName', 'templateLanguage', 'messageBody', 'mediaAssetIds',
+          'sendRatePerMinute', 'totalTargeted', 'sentAcceptedCount', 'deliveredCount',
+          'readCount', 'failedCount', 'pendingCount', 'unknownCount',
+          'manuallySentCount', 'ownerUid', 'createdAt', 'updatedAt', 'startedAt', 'completedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.status in ['draft', 'running', 'paused', 'ready_to_resume', 'stopped', 'completed', 'failed']
+        && (!('pauseReason' in data) || (data.pauseReason is string && data.pauseReason.size() <= 400))
+        && (!('senderId' in data) || (data.senderId is string && data.senderId.size() <= 128))
+        && (!('templateName' in data) || (data.templateName is string && data.templateName.size() <= 128))
+        && (!('templateLanguage' in data) || (data.templateLanguage is string && data.templateLanguage.size() <= 20))
+        && (!('messageBody' in data) || (data.messageBody is string && data.messageBody.size() <= 2000))
+        && (!('mediaAssetIds' in data) || (
+          data.mediaAssetIds is list
+          && data.mediaAssetIds.size() <= 3
+          && (data.mediaAssetIds.size() == 0 || data.mediaAssetIds[0] is string)
+        ))
+        && data.sendRatePerMinute is int && data.sendRatePerMinute >= 1 && data.sendRatePerMinute <= 1000
+        && data.totalTargeted is int && data.totalTargeted >= 0
+        && data.sentAcceptedCount is int && data.sentAcceptedCount >= 0
+        && data.deliveredCount is int && data.deliveredCount >= 0
+        && data.readCount is int && data.readCount >= 0
+        && data.failedCount is int && data.failedCount >= 0
+        && data.pendingCount is int && data.pendingCount >= 0
+        && data.unknownCount is int && data.unknownCount >= 0
+        && data.manuallySentCount is int && data.manuallySentCount >= 0
+        && (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 64))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCampaignRecipient(data) {
+      return data.keys().hasAll([
+          'id', 'campaignId', 'contactId', 'normalizedPhone', 'whatsappRecipient',
+          'lifecycleStage', 'sentAccepted', 'delivered', 'read', 'attemptCount',
+          'failureCategory', 'manualReviewRequired', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'campaignId', 'contactId', 'contactName', 'originalPhone',
+          'normalizedPhone', 'whatsappRecipient', 'lifecycleStage', 'sentAccepted',
+          'delivered', 'read', 'attemptCount', 'lastMessageId', 'lastErrorCode',
+          'lastErrorMessage', 'failureCategory', 'manualReviewRequired',
+          'manuallySentAt', 'manuallySentBy', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.campaignId)
+        && isValidId(data.contactId)
+        && data.id == (data.campaignId + '_' + data.whatsappRecipient)
+        && (!('contactName' in data) || (data.contactName is string && data.contactName.size() <= 120))
+        && (!('originalPhone' in data) || (data.originalPhone is string && data.originalPhone.size() <= 60))
+        && isValidNormalizedPhone(data.normalizedPhone)
+        && isValidWhatsappRecipient(data.whatsappRecipient)
+        && data.lifecycleStage in ['pending', 'sent_accepted', 'delivered', 'read', 'failed', 'unknown', 'manually_sent']
+        && data.sentAccepted is bool
+        && data.delivered is bool
+        && data.read is bool
+        && data.attemptCount is int && data.attemptCount >= 0
+        && (!('lastMessageId' in data) || (data.lastMessageId is string && data.lastMessageId.size() <= 160))
+        && (!('lastErrorCode' in data) || (data.lastErrorCode is string && data.lastErrorCode.size() <= 64))
+        && (!('lastErrorMessage' in data) || (data.lastErrorMessage is string && data.lastErrorMessage.size() <= 500))
+        && data.failureCategory in ['none', 'invalid_format', 'recipient_failure', 'account_error', 'unknown_outcome', 'manual_review']
+        && data.manualReviewRequired is bool
+        && (!('manuallySentAt' in data) || (data.manuallySentAt is string && data.manuallySentAt.size() <= 64))
+        && (!('manuallySentBy' in data) || (data.manuallySentBy is string && data.manuallySentBy.size() <= 200))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessageAttempt(data) {
+      return data.keys().hasAll([
+          'id', 'idempotencyKey', 'campaignId', 'recipientId', 'contactId',
+          'whatsappRecipient', 'attemptNumber', 'status', 'isMock',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'idempotencyKey', 'campaignId', 'recipientId', 'contactId',
+          'whatsappRecipient', 'attemptNumber', 'status', 'whatsappMessageId',
+          'apiResponseSummary', 'errorCode', 'errorDescription', 'errorCategory',
+          'isMock', 'deliveredAt', 'readAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 160
+        && isValidId(data.campaignId)
+        && isValidId(data.recipientId)
+        && isValidId(data.contactId)
+        && isValidWhatsappRecipient(data.whatsappRecipient)
+        && data.attemptNumber is int && data.attemptNumber >= 1
+        && data.status in ['queued', 'sent_accepted', 'delivered', 'read', 'failed', 'unknown', 'manually_sent']
+        && (!('whatsappMessageId' in data) || (data.whatsappMessageId is string && data.whatsappMessageId.size() <= 160))
+        && (!('apiResponseSummary' in data) || (data.apiResponseSummary is string && data.apiResponseSummary.size() <= 1000))
+        && (!('errorCode' in data) || (data.errorCode is string && data.errorCode.size() <= 64))
+        && (!('errorDescription' in data) || (data.errorDescription is string && data.errorDescription.size() <= 500))
+        && (!('errorCategory' in data) || (data.errorCategory is string && data.errorCategory.size() <= 64))
+        && data.isMock is bool
+        && (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 64))
+        && (!('readAt' in data) || (data.readAt is string && data.readAt.size() <= 64))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSender(data) {
+      return data.keys().hasAll([
+          'id', 'displayName', 'phoneNumberId', 'connectionStatus',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'displayName', 'phoneNumber', 'phoneNumberId', 'wabaId',
+          'businessId', 'connectionStatus', 'qualityRating', 'messagingLimitTier',
+          'apiHealth', 'lastError', 'lastCheckedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32))
+        && data.phoneNumberId is string && data.phoneNumberId.size() >= 1 && data.phoneNumberId.size() <= 64
+        && (!('wabaId' in data) || (data.wabaId is string && data.wabaId.size() <= 64))
+        && (!('businessId' in data) || (data.businessId is string && data.businessId.size() <= 64))
+        && data.connectionStatus in ['disconnected', 'configured_pending_token', 'connected', 'error']
+        && (!('qualityRating' in data) || (data.qualityRating is string && data.qualityRating.size() <= 64))
+        && (!('messagingLimitTier' in data) || (data.messagingLimitTier is string && data.messagingLimitTier.size() <= 64))
+        && (!('apiHealth' in data) || (data.apiHealth is string && data.apiHealth.size() <= 120))
+        && (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 500))
+        && (!('lastCheckedAt' in data) || (data.lastCheckedAt is string && data.lastCheckedAt.size() <= 64))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'language', 'category', 'status', 'headerType',
+          'bodyText', 'maxMediaCount', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'language', 'category', 'status', 'headerType',
+          'bodyText', 'footerText', 'maxMediaCount', 'compatibilityNote',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 128
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 20
+        && data.category in ['MARKETING', 'UTILITY']
+        && data.status in ['APPROVED', 'PENDING', 'REJECTED', 'LOCAL_DRAFT']
+        && data.headerType in ['NONE', 'TEXT', 'IMAGE', 'DOCUMENT', 'CAROUSEL']
+        && data.bodyText is string && data.bodyText.size() >= 1 && data.bodyText.size() <= 1024
+        && (!('footerText' in data) || (data.footerText is string && data.footerText.size() <= 60))
+        && data.maxMediaCount is int && data.maxMediaCount >= 0 && data.maxMediaCount <= 10
+        && (!('compatibilityNote' in data) || (data.compatibilityNote is string && data.compatibilityNote.size() <= 400))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll([
+          'id', 'role', 'fileName', 'mimeType', 'sizeBytes',
+          'storagePath', 'downloadUrl', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'role', 'fileName', 'mimeType', 'sizeBytes',
+          'storagePath', 'downloadUrl', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.role in ['invitation_card', 'photo_1', 'photo_2']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100
+        && data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 20971520
+        && data.storagePath is string && data.storagePath.size() >= 1 && data.storagePath.size() <= 400
+        && data.downloadUrl is string && data.downloadUrl.size() >= 1 && data.downloadUrl.size() <= 2000
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebhookEvent(data) {
+      return data.keys().hasAll([
+          'id', 'eventId', 'status', 'signatureVerified', 'ownerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventId', 'whatsappMessageId', 'status', 'recipientId',
+          'campaignId', 'errorCode', 'errorMessage', 'signatureVerified',
+          'rawSummary', 'ownerUid', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 160
+        && (!('whatsappMessageId' in data) || (data.whatsappMessageId is string && data.whatsappMessageId.size() <= 160))
+        && data.status in ['sent', 'delivered', 'read', 'failed', 'unknown']
+        && (!('recipientId' in data) || (data.recipientId is string && data.recipientId.size() <= 128))
+        && (!('campaignId' in data) || (data.campaignId is string && data.campaignId.size() <= 128))
+        && (!('errorCode' in data) || (data.errorCode is string && data.errorCode.size() <= 64))
+        && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 500))
+        && data.signatureVerified is bool
+        && (!('rawSummary' in data) || (data.rawSummary is string && data.rawSummary.size() <= 1000))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminSettings(data) {
+      return data.keys().hasAll([
+          'id', 'weddingTitle', 'safeSendDelayMs', 'maxPerMinute',
+          'autoPauseOnAccountError', 'ownerUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'weddingTitle', 'coupleNames', 'eventDate', 'venue',
+          'defaultCountryCode', 'safeSendDelayMs', 'maxPerMinute',
+          'autoPauseOnAccountError', 'ownerUid', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.weddingTitle is string && data.weddingTitle.size() >= 1 && data.weddingTitle.size() <= 160
+        && (!('coupleNames' in data) || (data.coupleNames is string && data.coupleNames.size() <= 160))
+        && (!('eventDate' in data) || (data.eventDate is string && data.eventDate.size() <= 64))
+        && (!('venue' in data) || (data.venue is string && data.venue.size() <= 240))
+        && (!('defaultCountryCode' in data) || (data.defaultCountryCode is string && data.defaultCountryCode.size() <= 8))
+        && data.safeSendDelayMs is int && data.safeSendDelayMs >= 100 && data.safeSendDelayMs <= 60000
+        && data.maxPerMinute is int && data.maxPerMinute >= 1 && data.maxPerMinute <= 1000
+        && data.autoPauseOnAccountError is bool
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'action', 'actorEmail', 'actorUid', 'ownerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'action', 'actorEmail', 'actorUid', 'targetType', 'targetId',
+          'details', 'ownerUid', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && data.actorEmail is string && data.actorEmail.size() >= 1 && data.actorEmail.size() <= 254
+        && isValidId(data.actorUid) && data.actorUid == request.auth.uid
+        && (!('targetType' in data) || (data.targetType is string && data.targetType.size() <= 64))
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && (!('details' in data) || (data.details is string && data.details.size() <= 1000))
+        && isValidId(data.ownerUid) && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Match Blocks ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && adminUid == request.auth.uid && isAdmin();
+      allow list: if isAdmin() && resource.data.uid == request.auth.uid;
+      allow create: if isBootstrappedAdmin() && isValidId(adminUid) && adminUid == request.auth.uid
+        && isValidAdminUser(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(adminUid) && adminUid == request.auth.uid
+        && isValidAdminUser(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /contacts/{contactId} {
+      allow get: if isAdmin() && isValidId(contactId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(contactId) && contactId == incoming().id
+        && isValidContact(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(contactId) && isOwner(existing())
+        && isValidContact(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'originalPhone', 'alternateNames', 'notes',
+          'consentStatus', 'status', 'duplicateCount',
+          'importSource', 'importJobId', 'importDate', 'updatedAt'
+        ])
+        && incoming().id == existing().id
+        && incoming().whatsappRecipient == existing().whatsappRecipient
+        && incoming().normalizedPhone == existing().normalizedPhone
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(contactId) && isOwner(existing());
+    }
+
+    match /importJobs/{jobId} {
+      allow get: if isAdmin() && isValidId(jobId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(jobId) && jobId == incoming().id
+        && isValidImportJob(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(jobId) && isOwner(existing())
+        && isValidImportJob(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'totalRows', 'validRows', 'uniqueContacts',
+          'duplicateRows', 'invalidRows', 'manualReviewRows', 'updatedAt'
+        ])
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(jobId) && isOwner(existing());
+    }
+
+    match /importRows/{rowId} {
+      allow get: if isAdmin() && isValidId(rowId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(rowId) && rowId == incoming().id
+        && isValidImportRow(incoming())
+        && exists(/databases/$(database)/documents/importJobs/$(incoming().importJobId))
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(rowId) && isOwner(existing())
+        && isValidImportRow(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['merged', 'classification', 'reason', 'matchedContactId'])
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(rowId) && isOwner(existing());
+    }
+
+    match /campaigns/{campaignId} {
+      allow get: if isAdmin() && isValidId(campaignId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(campaignId) && campaignId == incoming().id
+        && isValidCampaign(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(campaignId) && isOwner(existing())
+        && isValidCampaign(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'description', 'status', 'pauseReason', 'senderId',
+          'templateName', 'templateLanguage', 'messageBody', 'mediaAssetIds',
+          'sendRatePerMinute', 'totalTargeted', 'sentAcceptedCount', 'deliveredCount',
+          'readCount', 'failedCount', 'pendingCount', 'unknownCount',
+          'manuallySentCount', 'startedAt', 'completedAt', 'updatedAt'
+        ])
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(campaignId) && isOwner(existing());
+    }
+
+    match /campaignRecipients/{recipientId} {
+      allow get: if isAdmin() && isValidId(recipientId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(recipientId) && recipientId == incoming().id
+        && isValidCampaignRecipient(incoming())
+        && exists(/databases/$(database)/documents/campaigns/$(incoming().campaignId))
+        && exists(/databases/$(database)/documents/contacts/$(incoming().contactId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(recipientId) && isOwner(existing())
+        && isValidCampaignRecipient(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'contactName', 'originalPhone', 'normalizedPhone', 'whatsappRecipient',
+          'lifecycleStage', 'sentAccepted', 'delivered', 'read', 'attemptCount',
+          'lastMessageId', 'lastErrorCode', 'lastErrorMessage', 'failureCategory',
+          'manualReviewRequired', 'manuallySentAt', 'manuallySentBy', 'updatedAt'
+        ])
+        && incoming().campaignId == existing().campaignId
+        && incoming().contactId == existing().contactId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(recipientId) && isOwner(existing());
+    }
+
+    match /messageAttempts/{attemptId} {
+      allow get: if isAdmin() && isValidId(attemptId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(attemptId) && attemptId == incoming().id
+        && isValidMessageAttempt(incoming())
+        && exists(/databases/$(database)/documents/campaigns/$(incoming().campaignId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(attemptId) && isOwner(existing())
+        && isValidMessageAttempt(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'whatsappMessageId', 'apiResponseSummary', 'errorCode',
+          'errorDescription', 'errorCategory', 'deliveredAt', 'readAt', 'updatedAt'
+        ])
+        && incoming().idempotencyKey == existing().idempotencyKey
+        && incoming().campaignId == existing().campaignId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /senders/{senderId} {
+      allow get: if isAdmin() && isValidId(senderId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(senderId) && senderId == incoming().id
+        && isValidSender(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(senderId) && isOwner(existing())
+        && isValidSender(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'phoneNumber', 'phoneNumberId', 'wabaId', 'businessId',
+          'connectionStatus', 'qualityRating', 'messagingLimitTier',
+          'apiHealth', 'lastError', 'lastCheckedAt', 'updatedAt'
+        ])
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(senderId) && isOwner(existing());
+    }
+
+    match /templates/{templateId} {
+      allow get: if isAdmin() && isValidId(templateId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(templateId) && templateId == incoming().id
+        && isValidTemplate(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(templateId) && isOwner(existing())
+        && isValidTemplate(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'language', 'category', 'status', 'headerType',
+          'bodyText', 'footerText', 'maxMediaCount', 'compatibilityNote', 'updatedAt'
+        ])
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(templateId) && isOwner(existing());
+    }
+
+    match /mediaAssets/{assetId} {
+      allow get: if isAdmin() && isValidId(assetId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(assetId) && assetId == incoming().id
+        && isValidMediaAsset(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(assetId) && isOwner(existing())
+        && isValidMediaAsset(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fileName', 'mimeType', 'sizeBytes', 'storagePath', 'downloadUrl', 'updatedAt'
+        ])
+        && incoming().role == existing().role
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(assetId) && isOwner(existing());
+    }
+
+    match /webhookEvents/{eventId} {
+      allow get: if isAdmin() && isValidId(eventId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(eventId) && eventId == incoming().id
+        && isValidWebhookEvent(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /adminSettings/{settingsId} {
+      allow get: if isAdmin() && isValidId(settingsId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(settingsId) && settingsId == incoming().id
+        && isValidAdminSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingsId) && isOwner(existing())
+        && isValidAdminSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'weddingTitle', 'coupleNames', 'eventDate', 'venue',
+          'defaultCountryCode', 'safeSendDelayMs', 'maxPerMinute',
+          'autoPauseOnAccountError', 'updatedAt'
+        ])
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId) && isOwner(existing());
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(logId) && logId == incoming().id
+        && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
